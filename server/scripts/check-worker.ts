@@ -1,3 +1,4 @@
+import { onRequest as pagesRequest } from '../../functions/_middleware.ts';
 import app, { type WorkerBindings } from '../src/worker.ts';
 
 function assert(condition: boolean, message: string): asserts condition {
@@ -5,7 +6,10 @@ function assert(condition: boolean, message: string): asserts condition {
 }
 
 const frontendOrigin = 'http://localhost:5173';
+const auth = 'Basic ' + btoa('test-user:test-password');
 const bindings: WorkerBindings = {
+  BASIC_AUTH_USERNAME: 'test-user',
+  BASIC_AUTH_PASSWORD: 'test-password',
   LIVEKIT_URL: 'ws://localhost:7880',
   LIVEKIT_API_KEY: 'devkey',
   LIVEKIT_API_SECRET: 'secret',
@@ -68,6 +72,7 @@ const session = await app.request(
     method: 'POST',
     headers: {
       'Content-Type': 'application/json',
+      Authorization: auth,
       Origin: frontendOrigin,
     },
     body: JSON.stringify({ participantName: 'worker-check' }),
@@ -92,6 +97,7 @@ const voice = await app.request(
     method: 'POST',
     headers: {
       'Content-Type': 'application/json',
+      Authorization: auth,
       Origin: frontendOrigin,
     },
     body: JSON.stringify({
@@ -115,11 +121,65 @@ const invalidRequest = await app.request(
   'http://worker.test/api/livekit/session',
   {
     method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
+    headers: { 'Content-Type': 'application/json', Authorization: auth },
     body: JSON.stringify({ participantName: '' }),
   },
   bindings,
 );
 assert(invalidRequest.status === 400, 'invalid request is rejected');
 
+for (const path of ['/api/livekit/session', '/api/livekit/voice-token']) {
+  for (const authorization of [undefined, 'Basic ' + btoa('test-user:wrong'), 'Basic a']) {
+    const result = await app.request('http://worker.test' + path, {
+      method: 'POST',
+      headers: authorization ? { Authorization: authorization } : {},
+    }, bindings);
+    assert(result.status === 401, 'Worker rejects unauthenticated API requests');
+    assert(result.headers.get('WWW-Authenticate')?.startsWith('Basic '), 'Worker challenges Basic');
+    assert(result.headers.get('Cache-Control')?.includes('no-store'), 'Worker auth responses are not cached');
+  }
+}
+const unconfigured = await app.request('http://worker.test/api/livekit/session', {
+  method: 'POST', headers: { Authorization: auth },
+}, { ...bindings, BASIC_AUTH_PASSWORD: undefined });
+assert(unconfigured.status === 503, 'Worker fails closed without credentials');
+
+let assetCalls = 0;
+let apiCalls = 0;
+const pageEnv = {
+  ...pagesBindings,
+  TOKEN_API: {
+    fetch(request: Request) {
+      apiCalls++;
+      return app.request(request, undefined, pagesBindings);
+    },
+  },
+};
+const next = async () => { assetCalls++; return new Response('asset'); };
+const page = (path: string, headers: HeadersInit = {}, method = 'GET', body?: string) =>
+  pagesRequest({ request: new Request(pagesApex + path, { headers, method, body }), env: pageEnv, next });
+for (const path of ['/', '/assets/main.js', '/api/livekit/session']) {
+  const result = await page(path);
+  assert(result.status === 401, 'Pages challenges unauthenticated requests on every route');
+}
+assert(assetCalls === 0 && apiCalls === 0, 'Denied requests never reach downstream');
+const wrong = await page('/', { Authorization: 'Basic ' + btoa('test-user:wrong') });
+assert(wrong.status === 401, 'Pages rejects incorrect password');
+const asset = await page('/assets/main.js', { Authorization: auth });
+assert(asset.status === 200 && asset.headers.get('Cache-Control')?.includes('no-store'), 'Authenticated asset is private');
+const headers = { Authorization: auth, Origin: pagesApex, 'Content-Type': 'application/json' };
+const proxied = await page('/api/livekit/session', headers, 'POST', JSON.stringify({ participantName: 'pages-test' }));
+assert(proxied.status === 200, 'Authenticated Pages API forwards to Worker');
+assert(apiCalls === 1, 'Only allowed API invoked Worker');
+const crossSite = await page('/api/livekit/session', { ...headers, Origin: 'https://other.example' }, 'POST', '{}');
+assert(crossSite.status === 403 && apiCalls === 1, 'Cross-origin API request blocked at Pages');
+const unknownApi = await page('/api/other', headers, 'POST', '{}');
+assert(unknownApi.status === 404 && apiCalls === 1, 'Unknown API not forwarded');
+const missingPageSecrets = await pagesRequest({ request: new Request(pagesApex, { headers }), env: {}, next });
+assert(missingPageSecrets.status === 503, 'Pages fails closed without credentials');
+const missingBinding = await pagesRequest({
+  request: new Request(pagesApex + '/api/livekit/session', { headers, method: 'POST', body: '{}' }),
+  env: pagesBindings, next,
+});
+assert(missingBinding.status === 503, 'Pages fails closed without service binding');
 console.log('check-worker: ok');

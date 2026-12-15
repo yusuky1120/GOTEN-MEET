@@ -4,3 +4,7 @@ LIVEKIT_URL=ws://localhost:7880
 LIVEKIT_API_KEY=devkey
 LIVEKIT_API_SECRET=secret
 ALLOWED_ORIGINS=http://localhost:5173,http://127.0.0.1:5173
+
+# Local Worker tests only. Match Pages local credentials when using a service binding.
+BASIC_AUTH_USERNAME=local-test-user
+BASIC_AUTH_PASSWORD=local-test-password

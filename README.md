@@ -132,6 +132,10 @@ Terminal 3: npm run dev
 
 ローカルでトークンAPIが止まっている場合、UI は「トークンAPI（localhost:8787）に接続できません」と案内します。曖昧な `Session request failed (500)` だけにはしません。
 
+### 本番アクセス制限
+
+Cloudflare Pages は HTTP Basic 認証で画面・静的ファイル・API を保護します。API は Pages Functions から既存 Worker に Service Binding で内部接続し、Worker 側でも同じ認証を検証します。資格情報は両方の Cloudflare Secrets に設定します。ローカルの Vite + Node 開発環境は従来どおりです。詳細は [CLOUDFLARE.md](CLOUDFLARE.md) を参照してください。
+
 ### ローカル開発と GitHub Pages
 
 - **ローカル:** Vite + トークンAPI（`:8787`）+ LiveKit Server の3プロセスが必要です（`npm run dev:app` で API と Vite を同時起動可）
@@ -269,5 +273,5 @@ npm run check
 1. 実際の家に合わせた間取り・家具位置の微調整
 2. 左右パンニングや立体音響
 3. ユーザー認証と本番向け identity 管理
-4. デプロイ（Workers / Pages / LiveKit Cloud）
+4. デプロイ運用（Workers / Pages / LiveKit Cloud）
 5. 永続掲示板・日記（今回のリアルタイムチャットとは別）
