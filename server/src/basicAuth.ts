@@ -34,7 +34,7 @@ export async function requireBasicAuth(
 
   // Compare fixed-size digests without early exit; credentials are never logged.
   const expected = encoder.encode(username + ':' + password);
-  let supplied: Uint8Array;
+  let supplied: Uint8Array<ArrayBuffer>;
   try {
     supplied = Uint8Array.from(atob(match[1]), (character) => character.charCodeAt(0));
   } catch {
