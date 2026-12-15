@@ -1,0 +1,3 @@
+# Local Pages Functions only; production uses Cloudflare Secrets.
+BASIC_AUTH_USERNAME=local-test-user
+BASIC_AUTH_PASSWORD=local-test-password

@@ -1,140 +1,104 @@
-# Cloudflare Workers / Pages deployment
-
-The repository now contains a Cloudflare Workers entry point for the existing LiveKit token API. The local Node server remains available and unchanged for `npm run dev:app`.
-
-## Added runtime layout
+# Cloudflare deployment with HTTP Basic authentication
 
 ```text
-Cloudflare Pages
-  React / Phaser frontend
-        |
-        | POST /api/livekit/session
-        | POST /api/livekit/voice-token
-        v
-Cloudflare Workers
-  Hono token API
-        |
-        v
-LiveKit Cloud
+Browser -- HTTPS / Basic auth --> Cloudflare Pages + Functions
+             same-origin /api/livekit/* |
+                                       | TOKEN_API service binding
+                                       v
+                                  Hono Worker -- signed JWT --> LiveKit Cloud
 ```
 
-## What can be checked before obtaining LiveKit Cloud credentials
+Both Pages and the token Worker check the shared Basic credentials. Missing
+credentials fail closed (503), missing/wrong credentials return 401. Protected
+responses use no-store. Static asset requests pass through the root middleware
+via public/_routes.json. The local Vite + Node server remains unchanged.
 
-```bash
+## 1. Configure production Secrets
+
+In Workers & Pages, set the following **encrypted Secrets** on the
+`goten-meet-token-api` Worker and `goten-meet` Pages project (Production):
+
+- BASIC_AUTH_USERNAME
+- BASIC_AUTH_PASSWORD
+
+Use the same values in both runtimes. Set Preview secrets too if needed; otherwise
+preview requests fail closed. Never use VITE_ variables, tracked .env files,
+wrangler vars, or shell command arguments for passwords. The Worker also needs
+the existing LIVEKIT_URL (wss:// for production), LIVEKIT_API_KEY,
+LIVEKIT_API_SECRET and ALLOWED_ORIGINS. Keep the Pages origin allowed.
+
+For the Worker, enter secrets interactively from server/:
+```sh
+npx wrangler@4 secret put BASIC_AUTH_USERNAME
+npx wrangler@4 secret put BASIC_AUTH_PASSWORD
+```
+
+For Pages, use Settings > Variables and Secrets (encrypted), or from the root:
+```sh
+npx wrangler@4 pages secret put BASIC_AUTH_USERNAME --project-name=goten-meet
+npx wrangler@4 pages secret put BASIC_AUTH_PASSWORD --project-name=goten-meet
+```
+
+Use a strong, unique shared password; rotate it if disclosed. Basic auth is
+not per-user identity or room authorization.
+
+## 2. Add the Pages service binding
+
+Pages project > Settings > Bindings > Add > Service binding:
+- Variable name: TOKEN_API
+- Service: goten-meet-token-api
+
+Configure Production (and Preview if used). Set Pages Functions usage-limit
+behavior to **fail closed**, not fail open, so auth cannot be skipped when the
+Functions quota is exhausted. Keep Pages on HTTPS.
+
+## 3. Deploy
+
+Run checks first:
+```sh
+npm ci
+npm run check
+npm run build:pages
 cd server
 npm ci
 npm run typecheck
-npm run build
+npm run worker:test
 npm run worker:check
-```
-
-`worker:check` bundles the Worker with Wrangler in dry-run mode and does not deploy it.
-
-The health route does not read LiveKit credentials:
-
-```bash
-cd server
-npm run worker:dev
-curl -i http://localhost:8787/health
-```
-
-Expected response:
-
-```json
-{"status":"ok","runtime":"cloudflare-workers"}
-```
-
-## Local Worker test with the local LiveKit server
-
-```bash
-cp server/.dev.vars.example server/.dev.vars
-livekit-server --dev
-cd server
-npm run worker:dev
-```
-
-`server/.dev.vars` is ignored by Git. The checked-in example only contains the standard `livekit-server --dev` development credentials.
-
-## Values to add after creating the LiveKit Cloud project
-
-The Worker expects these bindings:
-
-- `LIVEKIT_URL`
-- `LIVEKIT_API_KEY`
-- `LIVEKIT_API_SECRET`
-- `ALLOWED_ORIGINS`
-
-Do not add the API secret to `wrangler.jsonc` or source files. From `server/`, set the values with Wrangler or the Cloudflare dashboard:
-
-```bash
-npx wrangler@4 secret put LIVEKIT_URL
-npx wrangler@4 secret put LIVEKIT_API_KEY
-npx wrangler@4 secret put LIVEKIT_API_SECRET
-npx wrangler@4 secret put ALLOWED_ORIGINS
-```
-
-For `ALLOWED_ORIGINS`, enter the exact frontend origin without a trailing slash, for example:
-
-```text
-https://goten-meet.pages.dev,http://127.0.0.1:8788,http://localhost:8788
-```
-
-When `https://goten-meet.pages.dev` is listed, per-deployment Pages hosts such as `https://<id>.goten-meet.pages.dev` are also accepted. Multiple origins can be comma-separated while migrating between GitHub Pages and Cloudflare Pages.
-
-## Deploy the Worker
-
-After the bindings are configured:
-
-```bash
-cd server
 npm run worker:deploy
+cd ..
+npx wrangler@4 pages deploy dist --project-name=goten-meet --branch=main
 ```
 
-Then verify:
+The Worker config disables workers.dev and Worker preview URLs; the service
+binding remains usable. Audit/remove any legacy custom/public Worker routes
+that are not needed. There may be a brief interruption between deployments.
+Deploy with Wrangler from the repository root so it bundles functions/;
+dashboard drag-and-drop is not a Functions deployment. For a Git-integrated
+Pages build, use npm run build:pages and output dist. The old
+VITE_TOKEN_API_BASE_URL is no longer used and should be removed from settings.
 
-```bash
-curl -i https://<worker-host>/health
-```
+## 4. Verify
 
-## Configure the frontend
+- Open the production Pages URL in a fresh private window: a native Basic login
+  prompt must appear. Wrong password must not display the app.
+- Check /, a static asset, and both token API endpoints without credentials:
+  all must return 401; valid credentials should allow the usual flows.
+- With valid credentials, join, chat, switch Voice Rooms, and mute/unmute.
+- Confirm the old public Worker URL and any unused public routes cannot mint
+  tokens without credentials. No test should use real secrets in command history.
+- Review existing Pages deployment URLs/aliases and delete or restrict old
+  unprotected deployments (including any GitHub Pages deployment). They are
+  not retroactively protected by a new Pages deployment.
+- Confirm Pages Functions fail closed and add rate limiting where available.
+  Existing issued LiveKit tokens/connections are not revoked by Basic auth.
 
-For Cloudflare Pages, build with the Worker origin baked in (direct `pages deploy` uploads `dist`):
+## Local development
 
-```bash
-VITE_TOKEN_API_BASE_URL=https://<worker-host> VITE_BASE_PATH=/ npm run build:pages
-npx wrangler pages deploy dist --project-name=goten-meet --branch=main --commit-dirty=true
-```
-
-`build:pages` refuses to produce a Pages artifact when `VITE_TOKEN_API_BASE_URL` is empty, because the SPA would POST `/api/livekit/session` to Pages itself and receive HTTP 405.
-
-If you use the Cloudflare Pages dashboard build pipeline instead, set these build variables:
-
-```text
-VITE_TOKEN_API_BASE_URL=https://<worker-host>
-VITE_BASE_PATH=/
-```
-
-Build command:
-
-```text
-npm run build:pages
-```
-
-Output directory:
-
-```text
-dist
-```
-
-For the existing GitHub Pages build, keep:
-
-```text
-VITE_TOKEN_API_BASE_URL=
-VITE_BASE_PATH=/GOTEN-MEET/
-```
-
-When `VITE_TOKEN_API_BASE_URL` is empty, local development continues to use Vite's `/api` proxy and the Node token server on port 8787.
-
-## Security boundary
-
-The browser receives short-lived participant tokens only. LiveKit API credentials remain in Worker bindings and are never included in the frontend bundle. The Worker rejects browser requests whose `Origin` is not present in `ALLOWED_ORIGINS`.
+`npm run dev:app` + `livekit-server --dev` remains the original local workflow.
+For Pages/Worker emulation use root and server .dev.vars copied from their
+examples (matching local-only credentials), run the Worker with
+`npm run worker:dev` inside server/, then from the root run
+`npm run build:pages` and
+`npx wrangler@4 pages dev dist --service TOKEN_API=goten-meet-token-api`.
+Include the local Pages dev origin in the Worker's ALLOWED_ORIGINS.
+Never put production Secrets in the local examples.

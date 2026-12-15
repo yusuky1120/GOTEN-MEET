@@ -1,4 +1,5 @@
 import { Hono } from 'hono';
+import { requireBasicAuth, type BasicAuthBindings } from './basicAuth.js';
 import { HTTPException } from 'hono/http-exception';
 import { createParticipantToken } from './livekit/createParticipantToken.js';
 import {
@@ -8,7 +9,7 @@ import {
 
 const PRESENCE_ROOM_NAME = 'goten-presence';
 
-export type WorkerBindings = {
+export type WorkerBindings = BasicAuthBindings & {
   LIVEKIT_URL?: string;
   LIVEKIT_API_KEY?: string;
   LIVEKIT_API_SECRET?: string;
@@ -94,6 +95,12 @@ export function isOriginAllowed(origin: string, allowed: Set<string>): boolean {
 const app = new Hono<WorkerEnv>();
 
 app.use('/api/*', async (c, next) => {
+  c.header('Cache-Control', 'private, no-store');
+  // OPTIONS has no token issuance; actual API calls must authenticate.
+  if (c.req.method !== 'OPTIONS') {
+    const denied = await requireBasicAuth(c.req.raw, c.env);
+    if (denied) return denied;
+  }
   const origin = c.req.header('Origin')?.replace(/\/$/, '') ?? '';
   if (origin) {
     if (!isOriginAllowed(origin, allowedOrigins(c.env))) {

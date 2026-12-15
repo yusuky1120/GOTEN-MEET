@@ -19,3 +19,8 @@ server/.dev.vars.*
 !server/.dev.vars.example
 
 .DS_Store
+
+# Cloudflare Pages local credentials
+.dev.vars
+.dev.vars.*
+!.dev.vars.example
